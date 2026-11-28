@@ -1,673 +1,112 @@
-/* USER CODE BEGIN Header */
-/**
-  ******************************************************************************
-  * @file           : main.c
-  * @brief          : Main program body
-  ******************************************************************************
-  * @attention
-  *
-  * Copyright (c) 2026 STMicroelectronics.
-  * All rights reserved.
-  *
-  * This software is licensed under terms that can be found in the LICENSE file
-  * in the root directory of this software component.
-  * If no LICENSE file comes with this software, it is provided AS-IS.
-  *
-  ******************************************************************************
-  */
-/* USER CODE END Header */
-/* Includes ------------------------------------------------------------------*/
-#include "main.h"
-#include "usb_host.h"
-#include"stm32f4xx.h"
-#include<stdint.h>
-/* Private includes ----------------------------------------------------------*/
-/* USER CODE BEGIN Includes */
 
-/* USER CODE END Includes */
+#include <stdio.h>
+#include <windows.h>
+#include <stdint.h>
+#include <string.h>
 
-/* Private typedef -----------------------------------------------------------*/
-/* USER CODE BEGIN PTD */
-
-/* USER CODE END PTD */
-
-/* Private define ------------------------------------------------------------*/
-/* USER CODE BEGIN PD */
-
-/* USER CODE END PD */
-
-/* Private macro -------------------------------------------------------------*/
-/* USER CODE BEGIN PM */
-
-/* USER CODE END PM */
-
-/* Private variables ---------------------------------------------------------*/
-I2C_HandleTypeDef hi2c1;
-
-I2S_HandleTypeDef hi2s3;
-
-SPI_HandleTypeDef hspi1;
-
-/* USER CODE BEGIN PV */
-
-/* USER CODE END PV */
-
-/* Private function prototypes -----------------------------------------------*/
-void SystemClock_Config(void);
-static void MX_GPIO_Init(void);
-static void MX_I2C1_Init(void);
-static void MX_I2S3_Init(void);
-static void MX_SPI1_Init(void);
-void MX_USB_HOST_Process(void);
-
-/* USER CODE BEGIN PFP */
-
-/* USER CODE END PFP */
-
-/* Private user code ---------------------------------------------------------*/
-/* USER CODE BEGIN 0 */
-#define RX_BUFFER_SIZE 8
-#define PACKET_START 0xAA
-#define PACKET_END   0x55
-
-#define CMD_LED_ON   0x01
-#define CMD_LED_OFF  0x02
-#define CMD_LED_TOGGLE 0x03
-#define CMD_GET_STATUS 0x04
-
-#define MAX_DATA_LENGTH 8
-#define PACKET_TIMEOUT_MS 100U
-
-uint32_t last_rx_time = 0;
-void UART2_SendString(const char *str){
-	while(*str)
-	{
-		UART2_SendChar((uint8_t)*str);
-		str++;
-	}
-}
-void UART2_SendHex(uint8_t value)
+int main()
 {
-    const char hex[] = "0123456789ABCDEF";
+    HANDLE hSerial;
+    DCB dcbSerialParams = {0};
+    COMMTIMEOUTS timeouts = {0};
 
-    UART2_SendChar(hex[(value >> 4) & 0x0F]);
-    UART2_SendChar(hex[value & 0x0F]);
-    UART2_SendString("\r\n");
-}
-void LED_Init(void){
-	RCC->AHB1ENR |=(1U << 3);
-	GPIOD->MODER &= ~(3U << 24);
-	GPIOD->MODER |=(1U << 24);
+    hSerial = CreateFile(
+        "\\\\.\\COM8",
+        GENERIC_READ | GENERIC_WRITE,
+        0,
+        NULL,
+        OPEN_EXISTING,
+        0,
+        NULL
+    );
 
-	GPIOD->OTYPER &= ~(1U << 12);
-}
-void LED_Control(uint8_t command){
-	switch(command){
-	case CMD_LED_ON:
-		GPIOD->BSRR=(1U << 12);
-		UART2_SendString("ACK: LED ON\n\r");
-		break;
+    if (hSerial == INVALID_HANDLE_VALUE)
+    {
+        printf("Error opening COM8\n");
+        return 1;
+    }
+dcbSerialParams.DCBlength = sizeof(dcbSerialParams);
 
-	case CMD_LED_OFF:
-		GPIOD->BSRR =(1U << 28);
-		UART2_SendString("ACK: LED OFF\r\n");
-		break;
-
-	case CMD_LED_TOGGLE:
-		GPIOD->ODR ^= (1U << 12);
-
-		    if(GPIOD->ODR & (1U << 12))
-		    {
-		        UART2_SendString("LED STATE: ON\r\n");
-		    }
-		    else
-		    {
-		        UART2_SendString("LED STATE: OFF\r\n");
-		    }
-		UART2_SendString("ACK: LED TOGGLE\r\n");
-		break;
-
-	case CMD_GET_STATUS:
-		UART2_SendString("ACK: STATUS\r\n");
-		break;
-
-	default:
-		UART2_SendString("NACK: INVALID CMD\r\n");
-		break;
-	}
-}
-void UART2_Init(void){
-	RCC->AHB1ENR |=(1U << 0);
-	RCC->APB1ENR |=(1U << 17);
-	GPIOA->MODER &= ~(0xFU << 4);
-	GPIOA->MODER |= (0xAU << 4);
-	GPIOA->AFR[0] &= ~(0xFFU << 8);
-	GPIOA->AFR[0] |=(0x77U << 8);
-	GPIOA->OSPEEDR |=(0xAU << 4);
-	GPIOA->PUPDR &= ~(0x3U << 6);
-	GPIOA->PUPDR |= (0x1U << 6);
-	USART2->BRR =0x01117;
-	USART2->CR1 = (1U << 13)| (1U << 5)|(1U <<3)|(1U<<2);
-	USART2->CR2 =0;
-	NVIC_SetPriority(USART2_IRQn,0);
-	NVIC_EnableIRQ(USART2_IRQn);
-
-}
-
-volatile uint8_t rx_buffer[RX_BUFFER_SIZE];
-volatile uint8_t head=0;
-volatile uint8_t tail=0;
-
-volatile uint8_t rx_overflow=0;
-
-typedef struct
+if (!GetCommState(hSerial, &dcbSerialParams))
 {
-	uint8_t length;
-	uint8_t command;
-	uint8_t data[MAX_DATA_LENGTH];
-	uint8_t crc;
-} UART_Packet_t;
+    printf("Error getting COM settings\n");
+    CloseHandle(hSerial);
+    return 1;
+}
 
-volatile uint8_t packet_ready=0;
-UART_Packet_t received_packet;
+dcbSerialParams.BaudRate = CBR_9600;
+dcbSerialParams.ByteSize = 8;
+dcbSerialParams.StopBits = ONESTOPBIT;
+dcbSerialParams.Parity = NOPARITY;
 
-typedef enum
+if (!SetCommState(hSerial, &dcbSerialParams))
 {
-	WAIT_START,
-	WAIT_LENGTH,
-	WAIT_CMD,
-	WAIT_DATA,
-	WAIT_CRC,
-	WAIT_END
-
-} Parser_State_t;
-Parser_State_t parser_state = WAIT_START;
-
-uint8_t crc_buffer[MAX_DATA_LENGTH + 2];
-
-
-volatile uint8_t data_index =0;
-
-uint8_t CRC8_Packet(uint8_t *data, uint8_t length);
-
-void UART_Parser(uint8_t byte){
-	last_rx_time = HAL_GetTick();
-	switch(parser_state){
-	case WAIT_START:
-		if(byte == PACKET_START){
-			parser_state = WAIT_LENGTH;
-		}
-		break;
-
-	case WAIT_LENGTH:
-		if(byte > 0 && byte <=MAX_DATA_LENGTH){
-			received_packet.length = byte;
-			parser_state =WAIT_CMD;
-		}
-		else
-		{
-			parser_state =WAIT_START;
-		}
-		break;
-
-	case WAIT_CMD:
-		received_packet.command =byte;
-		data_index =0;
-		parser_state =WAIT_DATA;
-		break;
-
-	case WAIT_DATA:
-		received_packet.data[data_index++] = byte;
-		if(data_index >=received_packet.length)
-		{
-			parser_state =WAIT_CRC;
-		}
-		break;
-	case WAIT_CRC:
-		received_packet.crc=byte;
-		crc_buffer[0]=received_packet.length;
-		crc_buffer[1]=received_packet.command;
-		for(uint8_t i=0;i<received_packet.length;i++)
-		{
-			crc_buffer[i+2]=received_packet.data[i];
-		}
-		parser_state =WAIT_END;
-		break ;
-
-	case WAIT_END:
-		if(byte == PACKET_END)
-		{
-			uint8_t calculated_crc;
-			calculated_crc =CRC8_Packet(crc_buffer,received_packet.length+2);
-
-		if(calculated_crc == received_packet.crc)
-		{
-			packet_ready =1;
-
-
-		}else{
-			packet_ready =0;
-			 UART2_SendString("NACK: CRC ERROR\r\n");
-
-		}
-		}
-		parser_state =WAIT_START;
-		break;
-
-	default:
-		parser_state =WAIT_START;
-		break;
-	}
-}
-void USART2_IRQHandler(void){
-	if(USART2->SR & (1U << 5)){
-		uint8_t data = (uint8_t)USART2->DR;
-		uint8_t next =(head +1U)%RX_BUFFER_SIZE;
-		if(next != tail){
-			rx_buffer[head]=data;
-			head=next;
-		}else
-		{
-			rx_overflow=1;
-		}
-	}
+    printf("Error setting COM settings\n");
+    CloseHandle(hSerial);
+    return 1;
 }
 
-uint8_t CRC8_Calculate(uint8_t data){
-	uint8_t crc=0x00;
-	crc ^=data;
-	for(uint8_t i=0;i<8;i++){
-		if(crc & 0x80)
-		{
-			crc=(crc << 1)^0x07;
-		}else
-		{
-			crc=crc << 1;
-		}
-	}
-	return crc;
-}
-uint8_t CRC8_Packet(uint8_t *data,uint8_t length){
-	uint8_t crc=0x00;
-	for(uint8_t j=0;j<length;j++){
-		crc ^=data[j];
-		for(uint8_t i=0;i<8;i++){
-			if(crc & 0x80)
-				crc=(crc << 1)^0x07;
-			else
-				crc <<=1;
-		}
-	}
-	return crc;
-}
-void UART2_SendChar(uint8_t data){
-	while(!(USART2->SR & (1U << 7)));
-	USART2->DR =data;
-}
+printf("UART configured: 9600, 8-N-1\n");
+// Configure read timeout
+timeouts.ReadIntervalTimeout = 50;
+timeouts.ReadTotalTimeoutMultiplier = 0;
+timeouts.ReadTotalTimeoutConstant = 1000;
 
-uint8_t UART2_ReceiveChar(void){
-	while(!(USART2->SR & (1U << 5)));
-	return (uint8_t)USART2->DR;
-}
-/* USER CODE END 0 */
-
-/**
-  * @brief  The application entry point.
-  * @retval int
-  */
-int main(void)
+if (!SetCommTimeouts(hSerial, &timeouts))
 {
-
-  /* USER CODE BEGIN 1 */
-
-  /* USER CODE END 1 */
-
-  /* MCU Configuration--------------------------------------------------------*/
-
-  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
-  HAL_Init();
-
-  /* USER CODE BEGIN Init */
-
-  /* USER CODE END Init */
-
-  /* Configure the system clock */
-  SystemClock_Config();
-
-  /* USER CODE BEGIN SysInit */
-
-  /* USER CODE END SysInit */
-
-  /* Initialize all configured peripherals */
-  MX_GPIO_Init();
-  MX_I2C1_Init();
-  MX_I2S3_Init();
-  MX_SPI1_Init();
-  MX_USB_HOST_Init();
-  /* USER CODE BEGIN 2 */
-
-  /* USER CODE END 2 */
-
-  /* Infinite loop */
-  /* USER CODE BEGIN WHILE */
-
-      HAL_Init();
-      SystemClock_Config();
-
-      UART2_Init();
-      LED_Init();
-
-
-      while (1)
-      {
-    	 if(tail != head){
-    		 uint8_t data= rx_buffer[tail];
-    		 tail=(tail+1U)%RX_BUFFER_SIZE;
-    		 UART_Parser(data);
-
-    	 }
-    	 if ((parser_state != WAIT_START) &&
-    	     ((HAL_GetTick() - last_rx_time) > PACKET_TIMEOUT_MS))
-    	 {
-    	     parser_state = WAIT_START;
-    	     data_index = 0;
-    	     packet_ready = 0;
-
-    	     UART2_SendString("ERROR: PACKET TIMEOUT\r\n");
-    	 }
-    	 if(packet_ready ==1)
-    	 {
-    		 LED_Control(received_packet.command);
-    		 packet_ready=0;
-    	 }
-    	 if(rx_overflow==1)
-    	 {
-    		 rx_overflow=0;
-    	 }
- }
+    printf("Error setting timeouts\n");
+    CloseHandle(hSerial);
+    return 1;
 }
 
-/**
-  * @brief System Clock Configuration
-  * @retval None
-  */
-void SystemClock_Config(void)
+// Clear old received data
+PurgeComm(hSerial, PURGE_RXCLEAR | PURGE_TXCLEAR);
+uint8_t packet[] = {
+    0xAA, 0x01, 0x01,
+    0x01, 0x79, 0x55
+};
+int attempt;
+int ackReceived = 0;
+
+for (attempt = 1; attempt <= 3; attempt++)
 {
-  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
-  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+    DWORD bytesWritten;
+    DWORD bytesRead;
+    char rxBuffer[100] = {0};
 
-  /** Configure the main internal regulator output voltage
-  */
-  __HAL_RCC_PWR_CLK_ENABLE();
-  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
+    printf("\nAttempt %d\n", attempt);
 
-  /** Initializes the RCC Oscillators according to the specified parameters
-  * in the RCC_OscInitTypeDef structure.
-  */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
-  RCC_OscInitStruct.HSEState = RCC_HSE_ON;
-  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
-  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
-  RCC_OscInitStruct.PLL.PLLM = 8;
-  RCC_OscInitStruct.PLL.PLLN = 336;
-  RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
-  RCC_OscInitStruct.PLL.PLLQ = 7;
-  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
-  {
-    Error_Handler();
-  }
+    // Send packet
+    if (!WriteFile(hSerial, packet, sizeof(packet),
+                   &bytesWritten, NULL))
+    {
+        printf("Packet transmission failed\n");
+        continue;
+    }
 
-  /** Initializes the CPU, AHB and APB buses clocks
-  */
-  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
-                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
-  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
-  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
-  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV4;
-  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
+    printf("Bytes sent: %lu\n", (unsigned long)bytesWritten);
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_5) != HAL_OK)
-  {
-    Error_Handler();
-  }
+    // Receive ACK
+    if (ReadFile(hSerial, rxBuffer, sizeof(rxBuffer) - 1,
+                 &bytesRead, NULL))
+    {
+        rxBuffer[bytesRead] = '\0';
+
+        if (strstr(rxBuffer, "ACK: LED ON") != NULL)
+        {
+            printf("ACK received successfully!\n");
+            ackReceived = 1;
+            break;
+        }
+    }
+
+    printf("ACK not received. Retrying...\n");
 }
 
-/**
-  * @brief I2C1 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_I2C1_Init(void)
+if (ackReceived == 0)
 {
-
-  /* USER CODE BEGIN I2C1_Init 0 */
-
-  /* USER CODE END I2C1_Init 0 */
-
-  /* USER CODE BEGIN I2C1_Init 1 */
-
-  /* USER CODE END I2C1_Init 1 */
-  hi2c1.Instance = I2C1;
-  hi2c1.Init.ClockSpeed = 100000;
-  hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
-  hi2c1.Init.OwnAddress1 = 0;
-  hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
-  hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
-  hi2c1.Init.OwnAddress2 = 0;
-  hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
-  hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
-  if (HAL_I2C_Init(&hi2c1) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN I2C1_Init 2 */
-
-  /* USER CODE END I2C1_Init 2 */
-
+    printf("\nERROR: Maximum retry attempts reached!\n");
 }
-
-/**
-  * @brief I2S3 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_I2S3_Init(void)
-{
-
-  /* USER CODE BEGIN I2S3_Init 0 */
-
-  /* USER CODE END I2S3_Init 0 */
-
-  /* USER CODE BEGIN I2S3_Init 1 */
-
-  /* USER CODE END I2S3_Init 1 */
-  hi2s3.Instance = SPI3;
-  hi2s3.Init.Mode = I2S_MODE_MASTER_TX;
-  hi2s3.Init.Standard = I2S_STANDARD_PHILIPS;
-  hi2s3.Init.DataFormat = I2S_DATAFORMAT_16B;
-  hi2s3.Init.MCLKOutput = I2S_MCLKOUTPUT_ENABLE;
-  hi2s3.Init.AudioFreq = I2S_AUDIOFREQ_96K;
-  hi2s3.Init.CPOL = I2S_CPOL_LOW;
-  hi2s3.Init.ClockSource = I2S_CLOCK_PLL;
-  hi2s3.Init.FullDuplexMode = I2S_FULLDUPLEXMODE_DISABLE;
-  if (HAL_I2S_Init(&hi2s3) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN I2S3_Init 2 */
-
-  /* USER CODE END I2S3_Init 2 */
-
+CloseHandle(hSerial);
+    return 0;
 }
-
-/**
-  * @brief SPI1 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_SPI1_Init(void)
-{
-
-  /* USER CODE BEGIN SPI1_Init 0 */
-
-  /* USER CODE END SPI1_Init 0 */
-
-  /* USER CODE BEGIN SPI1_Init 1 */
-
-  /* USER CODE END SPI1_Init 1 */
-  /* SPI1 parameter configuration*/
-  hspi1.Instance = SPI1;
-  hspi1.Init.Mode = SPI_MODE_MASTER;
-  hspi1.Init.Direction = SPI_DIRECTION_2LINES;
-  hspi1.Init.DataSize = SPI_DATASIZE_8BIT;
-  hspi1.Init.CLKPolarity = SPI_POLARITY_LOW;
-  hspi1.Init.CLKPhase = SPI_PHASE_1EDGE;
-  hspi1.Init.NSS = SPI_NSS_SOFT;
-  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_2;
-  hspi1.Init.FirstBit = SPI_FIRSTBIT_MSB;
-  hspi1.Init.TIMode = SPI_TIMODE_DISABLE;
-  hspi1.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
-  hspi1.Init.CRCPolynomial = 10;
-  if (HAL_SPI_Init(&hspi1) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN SPI1_Init 2 */
-
-  /* USER CODE END SPI1_Init 2 */
-
-}
-
-/**
-  * @brief GPIO Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_GPIO_Init(void)
-{
-  GPIO_InitTypeDef GPIO_InitStruct = {0};
-  /* USER CODE BEGIN MX_GPIO_Init_1 */
-
-  /* USER CODE END MX_GPIO_Init_1 */
-
-  /* GPIO Ports Clock Enable */
-  __HAL_RCC_GPIOE_CLK_ENABLE();
-  __HAL_RCC_GPIOC_CLK_ENABLE();
-  __HAL_RCC_GPIOH_CLK_ENABLE();
-  __HAL_RCC_GPIOA_CLK_ENABLE();
-  __HAL_RCC_GPIOB_CLK_ENABLE();
-  __HAL_RCC_GPIOD_CLK_ENABLE();
-
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(CS_I2C_SPI_GPIO_Port, CS_I2C_SPI_Pin, GPIO_PIN_RESET);
-
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(OTG_FS_PowerSwitchOn_GPIO_Port, OTG_FS_PowerSwitchOn_Pin, GPIO_PIN_SET);
-
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOD, LD4_Pin|LD3_Pin|LD5_Pin|LD6_Pin
-                          |Audio_RST_Pin, GPIO_PIN_RESET);
-
-  /*Configure GPIO pin : CS_I2C_SPI_Pin */
-  GPIO_InitStruct.Pin = CS_I2C_SPI_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(CS_I2C_SPI_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : OTG_FS_PowerSwitchOn_Pin */
-  GPIO_InitStruct.Pin = OTG_FS_PowerSwitchOn_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(OTG_FS_PowerSwitchOn_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : PDM_OUT_Pin */
-  GPIO_InitStruct.Pin = PDM_OUT_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  GPIO_InitStruct.Alternate = GPIO_AF5_SPI2;
-  HAL_GPIO_Init(PDM_OUT_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : B1_Pin */
-  GPIO_InitStruct.Pin = B1_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_EVT_RISING;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : BOOT1_Pin */
-  GPIO_InitStruct.Pin = BOOT1_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  HAL_GPIO_Init(BOOT1_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : CLK_IN_Pin */
-  GPIO_InitStruct.Pin = CLK_IN_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  GPIO_InitStruct.Alternate = GPIO_AF5_SPI2;
-  HAL_GPIO_Init(CLK_IN_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pins : LD4_Pin LD3_Pin LD5_Pin LD6_Pin
-                           Audio_RST_Pin */
-  GPIO_InitStruct.Pin = LD4_Pin|LD3_Pin|LD5_Pin|LD6_Pin
-                          |Audio_RST_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : OTG_FS_OverCurrent_Pin */
-  GPIO_InitStruct.Pin = OTG_FS_OverCurrent_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  HAL_GPIO_Init(OTG_FS_OverCurrent_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : MEMS_INT2_Pin */
-  GPIO_InitStruct.Pin = MEMS_INT2_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_EVT_RISING;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  HAL_GPIO_Init(MEMS_INT2_GPIO_Port, &GPIO_InitStruct);
-
-  /* USER CODE BEGIN MX_GPIO_Init_2 */
-
-  /* USER CODE END MX_GPIO_Init_2 */
-}
-
-/* USER CODE BEGIN 4 */
-
-/* USER CODE END 4 */
-
-/**
-  * @brief  This function is executed in case of error occurrence.
-  * @retval None
-  */
-void Error_Handler(void)
-{
-  /* USER CODE BEGIN Error_Handler_Debug */
-  /* User can add his own implementation to report the HAL error return state */
-  __disable_irq();
-  while (1)
-  {
-  }
-  /* USER CODE END Error_Handler_Debug */
-}
-
-#ifdef  USE_FULL_ASSERT
-/**
-  * @brief  Reports the name of the source file and the source line number
-  *         where the assert_param error has occurred.
-  * @param  file: pointer to the source file name
-  * @param  line: assert_param error line source number
-  * @retval None
-  */
-void assert_failed(uint8_t *file, uint32_t line)
-{
-  /* USER CODE BEGIN 6 */
-  /* User can add his own implementation to report the file name and line number,
-     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
-  /* USER CODE END 6 */
-}
-#endif /* USE_FULL_ASSERT */
